@@ -1,0 +1,175 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# GitHub Actions CI/CD Pipeline — AI Guardrails & NIST RMF
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHAT THIS DOES:
+#   This pipeline runs automatically on every push and pull request.
+#   It makes sure no broken or missing guardrail code can be merged to main.
+#
+# HOW IT WORKS:
+#   1. Install dependencies
+#   2. Run the linter (ruff) — catches code style problems early
+#   3. Run all unit tests (pytest)
+#   4. Check test coverage — fails if below 75%
+#   5. Run a basic NIST RMF policy validation check
+#
+# WHY THIS IS IMPORTANT:
+#   This is "evaluation as infrastructure" — a core NIST AI RMF MEASURE requirement.
+#   Guardrail code is safety-critical. If it breaks silently, the AI system becomes
+#   vulnerable. This pipeline ensures every code change is tested before it ships.
+
+name: AI Guardrails CI
+
+on:
+  push:
+    branches: [ "main", "develop" ]
+  pull_request:
+    branches: [ "main" ]
+
+# Only allow one run of this workflow per branch at a time.
+# If a new push comes in before the previous one finishes, cancel the old one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  # ── Job 1: Lint and style check ───────────────────────────────────────────
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install linter
+        run: pip install ruff
+
+      - name: Run ruff linter
+        # ruff is a very fast Python linter written in Rust
+        # E = pycodestyle errors, F = pyflakes errors
+        run: ruff check src/ tests/ --select E,F
+
+  # ── Job 2: Unit tests and coverage ───────────────────────────────────────
+  test:
+    name: Tests & Coverage
+    runs-on: ubuntu-latest
+    # This job runs AFTER lint passes, so we save compute if linting fails
+    needs: lint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov
+
+      - name: Run tests with coverage
+        run: |
+          pytest tests/ -v \
+            --cov=src \
+            --cov-report=xml \
+            --cov-report=term-missing \
+            --cov-fail-under=75
+        # --cov-fail-under=75 means: if less than 75% of src/ is covered by tests,
+        # fail this step. This prevents untested guardrail code from shipping.
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()   # Upload even if tests fail (so we can see what broke)
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+  # ── Job 3: NIST RMF policy validation ────────────────────────────────────
+  nist-rmf-check:
+    name: NIST RMF Policy Check
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate NIST RMF governance config
+        run: |
+          # This script loads the governance config and fails if any
+          # required NIST GOVERN controls are missing.
+          python -c "
+          from src.nist_rmf.govern import GovernanceConfig, GovernFunction
+          import sys
+
+          try:
+              cfg = GovernanceConfig.from_yaml('config/nist_rmf_controls.yaml')
+          except FileNotFoundError:
+              print('ERROR: config/nist_rmf_controls.yaml not found')
+              sys.exit(1)
+
+          gov = GovernFunction(cfg)
+          report = gov.validate_policy_coverage()
+
+          print(f'Governance score: {report.score}%')
+          print(f'Covered: {report.covered_controls}')
+          print(f'Missing: {report.missing_controls}')
+          print(f'Warnings: {report.warnings}')
+
+          if not report.is_compliant:
+              print(f'FAIL: Missing NIST controls: {report.missing_controls}')
+              sys.exit(1)
+          else:
+              print('PASS: All required NIST GOVERN controls are covered.')
+          "
+
+  # ── Job 4: Security scan (Bandit) ────────────────────────────────────────
+  security-scan:
+    name: Python Security Scan (Bandit)
+    runs-on: ubuntu-latest
+    needs: lint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Bandit
+        # Bandit is the standard Python static analysis tool for security issues.
+        # It catches things like hardcoded passwords, insecure hash functions, etc.
+        run: pip install bandit
+
+      - name: Run Bandit scan
+        run: |
+          bandit -r src/ \
+            --severity-level medium \
+            --confidence-level medium \
+            -f json \
+            -o bandit-report.json || true
+          # "|| true" means: don't fail the whole pipeline on findings —
+          # just upload the report for review.
+          # Remove "|| true" in production to enforce zero-finding policy.
+
+      - name: Upload Bandit report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bandit-security-report
+          path: bandit-report.json

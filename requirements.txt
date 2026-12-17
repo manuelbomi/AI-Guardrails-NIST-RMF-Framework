@@ -1,0 +1,29 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Python dependencies for AI-Guardrails-NIST-RMF-Framework
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Install with: pip install -r requirements.txt
+#
+# Version pins are intentionally loose here (using >= not ==) so this works
+# across Python 3.10, 3.11, and 3.12.
+# For reproducible production deploys, pin exact versions with:
+#   pip freeze > requirements-lock.txt
+
+# ── Core dependencies ─────────────────────────────────────────────────────────
+pyyaml>=6.0           # YAML config loading (config/nist_rmf_controls.yaml)
+
+# ── Observability ─────────────────────────────────────────────────────────────
+prometheus-client>=0.19   # Prometheus metrics export (src/observability/metrics.py)
+
+# ── LLM integration (optional — swap for your actual LLM client) ──────────────
+# openai>=1.0            # Uncomment if using OpenAI / Azure OpenAI
+# anthropic>=0.25        # Uncomment if using Anthropic Claude
+# boto3>=1.34            # Uncomment if using Amazon Bedrock
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest>=7.0
+pytest-cov>=4.0
+
+# ── Code quality ──────────────────────────────────────────────────────────────
+ruff>=0.4             # Fast Python linter (used in CI)
+bandit>=1.7           # Security static analysis (used in CI)
